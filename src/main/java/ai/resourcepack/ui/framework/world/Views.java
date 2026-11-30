@@ -49,6 +49,8 @@ import org.bukkit.entity.Vehicle;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDismountEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
@@ -224,6 +226,7 @@ public final class Views implements Listener {
         final Canvas canvas;
         final MapWall wall;
         final ViewOptions options;
+        final boolean targetable;
         /** The player's client places the pointer (and the picture) itself, from where their own eye looks. */
         final boolean clientPointer;
         /**
@@ -331,7 +334,7 @@ public final class Views implements Listener {
         /** A look at this view, still opening, is queued on its server thread (see progressed). */
         final java.util.concurrent.atomic.AtomicBoolean showQueued = new java.util.concurrent.atomic.AtomicBoolean();
 
-        ViewImpl(Player p, ViewContent content, Canvas canvas, MapWall wall, ViewOptions options, boolean clientPointer, boolean keeps,
+        ViewImpl(Player p, ViewContent content, Canvas canvas, MapWall wall, ViewOptions options, boolean targetable, boolean clientPointer, boolean keeps,
                  double speed, ArmorStand vehicle, Location seat, LivingEntity camera, Interaction target, TextDisplay pointer, TextDisplay notice,
                  BlockDisplay glow, Location returnTo, Location cameraAt, LayerSet layers) {
             this.player = p.getUniqueId();
@@ -339,6 +342,7 @@ public final class Views implements Listener {
             this.canvas = canvas;
             this.wall = wall;
             this.options = options;
+            this.targetable = targetable;
             this.clientPointer = clientPointer;
             this.keeps = keeps;
             this.glow = glow;
@@ -353,7 +357,7 @@ public final class Views implements Listener {
             this.notice = notice;
             this.previousMode = p.getGameMode();
             this.previousWeather = p.getPlayerWeather();
-            this.previousInvisibility = p.getPotionEffect(PotionEffectType.INVISIBILITY);
+            this.previousInvisibility = targetable ? null : p.getPotionEffect(PotionEffectType.INVISIBILITY);
             this.returnTo = returnTo;
             this.privateView = new PrivateView(wall, cameraAt, !keeps);
             this.layers = layers;
@@ -473,6 +477,8 @@ public final class Views implements Listener {
         Location eye = settings.clientPointer && options.overlay() && canvas.tiles() < span
                 && runsOverlayChain(player) ? overlayEye(player) : null;
         boolean keeps = eye != null;
+        boolean targetable = content.keepPlayerTargetable();
+        if (targetable && !keeps) throw new IllegalStateException("A targetable view needs an in-place overlay");
         MapWall wall = keeps ? new MapWall(player.getWorld(), eye.getBlockX(), eye.getBlockY(), eye.getBlockZ(),
                 cardinal(player).getOppositeFace(), canvas.cols(), canvas.rows(), base) : inFront(player, canvas.cols(), canvas.rows(), fov, base);
         if (wall == null) throw new IllegalStateException("There isn't enough room around " + player.getName() + " for a view");
@@ -586,15 +592,17 @@ public final class Views implements Listener {
         if (vehicle != null) player.showEntity(plugin, vehicle);
         if (camera != null) player.showEntity(plugin, camera);
 
-        ViewImpl view = new ViewImpl(player, content, canvas, wall, options, clientPointer, keeps, speed, vehicle, seat, camera, target, pointer, notice,
+        ViewImpl view = new ViewImpl(player, content, canvas, wall, options, targetable, clientPointer, keeps, speed, vehicle, seat, camera, target, pointer, notice,
                 glow, from, cam, layers);
         views.put(player.getUniqueId(), view);
         if (trace != null) trace.view(view, keeps ? "overlay" : options.overlay() ? "overlay, world live round it" : "fullscreen");
         waiting.add(view);
         // Remembered on the player, so a crash mid-view cannot leave them stuck in adventure mode or in the ground.
-        player.getPersistentDataContainer().set(seatKey, PersistentDataType.STRING, player.getGameMode().name());
+        if (!targetable) {
+            player.getPersistentDataContainer().set(seatKey, PersistentDataType.STRING, player.getGameMode().name());
+            player.setGameMode(GameMode.ADVENTURE);
+        }
         player.getPersistentDataContainer().set(returnKey, PersistentDataType.STRING, encode(from));
-        player.setGameMode(GameMode.ADVENTURE);
         // An empty hotbar until they get up, or scrolling would pop up the held item's name.
         pipeline.conceal(player, true);
         // The sidebar, boss bars and action bar of other plugins, whatever pack's shaders are in use: what the view's options
@@ -609,11 +617,13 @@ public final class Views implements Listener {
             @Override public void tickEnded() { Views.this.tickEnded(view); }
             @Override public void dropped() { Views.this.dropped(view); }
         }, view.pointerId);
-        // Hides the first-person arm; nobody else sees the seated player at all.
-        player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, PotionEffect.INFINITE_DURATION, 0, false, false, false));
+        if (!targetable) {
+            // Hides the first-person arm; nobody else sees the seated player at all.
+            player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, PotionEffect.INFINITE_DURATION, 0, false, false, false));
+            for (Player other : Bukkit.getOnlinePlayers()) if (other != player) Threads.now(plugin, other, () -> other.hidePlayer(plugin, player));
+        }
         // Rain and snow are drawn between the camera and the picture: clear skies for this player only.
         player.setPlayerWeather(WeatherType.CLEAR);
-        for (Player other : Bukkit.getOnlinePlayers()) if (other != player) Threads.now(plugin, other, () -> other.hidePlayer(plugin, player));
         // A kept overlay's client starts taking the world now, while its panel is drawn and sent, so the round trip that
         // needs is over by the time the panel is there.
         // Their game is loading the pack again, on top of another plugin's that replaced its shaders: nothing of the
@@ -1653,12 +1663,16 @@ public final class Views implements Listener {
             int left = own.getDuration() - (Platform.tick() - v.openedAt);
             own = left > 0 ? new PotionEffect(own.getType(), left, own.getAmplifier(), own.isAmbient(), own.hasParticles(), own.hasIcon()) : null;
         }
-        restore(player, v.previousMode, own);
+        if (v.targetable) restoreClient(player);
+        else restore(player, v.previousMode, own);
         if (v.heldSlot >= 0 && player.isOnline()) player.getInventory().setHeldItemSlot(v.heldSlot);
         if (v.previousWeather != null) player.setPlayerWeather(v.previousWeather);
         else player.resetPlayerWeather();
         // Players still seated stay hidden from everyone (see open), whatever this view hid of them.
-        v.privateView.close(plugin, player, e -> e instanceof Player other && views.containsKey(other.getUniqueId()));
+        v.privateView.close(plugin, player, e -> {
+            ViewImpl other = e instanceof Player ? views.get(e.getUniqueId()) : null;
+            return other != null && !other.targetable;
+        });
         v.wall.despawn();
         if (v.layers != null) v.layers.wall.despawn();
         player.getPersistentDataContainer().remove(returnKey);
@@ -1692,6 +1706,10 @@ public final class Views implements Listener {
         if (invisibility != null) player.addPotionEffect(invisibility);
         player.getPersistentDataContainer().remove(seatKey);
         for (Player other : Bukkit.getOnlinePlayers()) Threads.now(plugin, other, () -> other.showPlayer(plugin, player));
+        restoreClient(player);
+    }
+
+    private void restoreClient(Player player) {
         pipeline.conceal(player, false);
         pipeline.showHud(player);
         pipeline.hideParticles(player, false);
@@ -1763,6 +1781,7 @@ public final class Views implements Listener {
             player.getPersistentDataContainer().remove(returnKey);
         }
         for (ViewImpl v : views.values()) {
+            if (v.targetable) continue;
             Player seated = Bukkit.getPlayer(v.player);
             if (seated != null) player.hidePlayer(plugin, seated);
         }
@@ -1882,12 +1901,36 @@ public final class Views implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onDamage(EntityDamageEvent e) {
-        if (!(e.getEntity() instanceof Player p) || !views.containsKey(p.getUniqueId())) return;
+        if (!(e.getEntity() instanceof Player p)) return;
+        ViewImpl v = views.get(p.getUniqueId());
+        if (v == null || v.targetable) return;
         switch (e.getCause()) {
             case SUFFOCATION, CRAMMING, FALL -> e.setCancelled(true);
             // Hurt: get up and deal with it.
             default -> Threads.on(plugin, p, () -> close(p, CloseReason.INTERRUPTED));
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTargetableDamage(EntityDamageEvent e) {
+        if (!(e.getEntity() instanceof Player p) || e.getFinalDamage() <= 0) return;
+        ViewImpl v = views.get(p.getUniqueId());
+        if (v != null && v.targetable) Threads.on(plugin, p, () -> {
+            if (views.get(v.player) == v) close(p, CloseReason.INTERRUPTED);
+        });
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onTargetableAttack(EntityDamageByEntityEvent e) {
+        if (!(e.getDamager() instanceof Player p)) return;
+        ViewImpl v = views.get(p.getUniqueId());
+        if (v != null && v.targetable) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onTargetableBreak(BlockBreakEvent e) {
+        ViewImpl v = views.get(e.getPlayer().getUniqueId());
+        if (v != null && v.targetable) e.setCancelled(true);
     }
 
     /** A server-placed pointer's player got off their armour stand some other way than sneaking (see onInput). */

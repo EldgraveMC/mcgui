@@ -12,6 +12,12 @@ public interface ViewContent {
      */
     Canvas canvas();
 
+    /**
+     * Keep the player's real entity visible and damageable while this view is open. Requires an overlay
+     * that can stay at the player's own position. Opening fails if only a seated view is available.
+     */
+    default boolean keepPlayerTargetable() { return false; }
+
     /** The pointer moved to (x, y). */
     default void pointer(View view, int x, int y) {}
 
