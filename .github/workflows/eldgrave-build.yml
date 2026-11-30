@@ -1,0 +1,39 @@
+name: Build Eldgrave MCGUI
+
+on:
+  push:
+    branches: [fix/eldgrave-targetable-overlay]
+
+permissions:
+  contents: read
+
+env:
+  MCGUI_VERSION: 0.8.8+eldgrave.1
+
+jobs:
+  build:
+    if: github.repository == 'EldgraveMC/mcgui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build the plugin and run its tests
+        run: sh gradlew --no-daemon --console=plain build -PbuildVersion="$MCGUI_VERSION"
+      - name: Prepare distribution
+        run: |
+          mkdir -p dist
+          cp "build/libs/MCGUI-${MCGUI_VERSION}.jar" "build/engine/MCGUI-scripts-${MCGUI_VERSION}.jar" dist/
+          cd dist
+          sha256sum "MCGUI-${MCGUI_VERSION}.jar" "MCGUI-scripts-${MCGUI_VERSION}.jar" > SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MCGUI-${{ env.MCGUI_VERSION }}
+          path: dist/
+          if-no-files-found: error
