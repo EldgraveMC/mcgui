@@ -426,6 +426,10 @@ public final class MapWall {
     }
 
     public void despawn() {
+        despawn(null);
+    }
+
+    void despawn(Object also) {
         if (!shown.isEmpty()) {
             Object gone = nms.removeEntities(entityIds);
             for (Player p : shown) if (p.isOnline()) nms.send(p, gone);
@@ -444,7 +448,8 @@ public final class MapWall {
                 ids = java.util.Arrays.copyOf(ids, ids.length + 1);
                 ids[ids.length - 1] = signatureFrame;
             }
-            nms.send(owner, nms.removeEntities(ids));
+            Object remove = nms.removeEntities(ids);
+            nms.send(owner, also == null ? remove : nms.bundle(List.of(remove, also)));
         }
         nms = null;
         owner = null;

@@ -28,7 +28,8 @@ class ShadersTest {
         byte[] fixed = snapshot.tile(0, Canvas.Encoding.HI_TILED);
         byte[] moving = snapshot.tile(0, Canvas.Encoding.HI_MOVING);
         assertEquals(PALETTE.markerId[3], fixed[129]);
-        assertEquals(PALETTE.markerId[2], moving[129]);
+        assertEquals(fixed[129], moving[129]);
+        assertEquals(PALETTE.markerId[2], moving[128 + 5]);
         assertSame(moving, canvas.snapshot().tile(0, Canvas.Encoding.HI_MOVING));
         assertSame(fixed, canvas.snapshot().tile(0, Canvas.Encoding.HI_TILED));
         assertEquals(0xF5960C, Shaders.movingPointerRgb(10, 7, 12, 90));

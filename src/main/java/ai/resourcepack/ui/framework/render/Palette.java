@@ -243,7 +243,8 @@ public final class Palette {
 
     public byte[] markMovingTile(byte[] hi, int cols, int rows, int col, int row) {
         byte[] tile = markTiled(hi, cols, rows, col, row, 0);
-        tile[129] = markerId[2];
+        // A pack from before moving overlays still recognizes a view tile and hides it off-seat.
+        tile[128 + 5] = markerId[2];
         return tile;
     }
 

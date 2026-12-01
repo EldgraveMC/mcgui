@@ -229,6 +229,11 @@ public final class Views implements Listener {
         final ViewOptions options;
         final boolean targetable;
         final boolean physics;
+        boolean movingMapsAcknowledged, confirmingMovingMaps;
+        Canvas movingOpeningPicture;
+        int movingDeadline;
+        Runnable cancelMovingConfirmation = () -> {};
+        float returnYaw, returnPitch;
         /** The player's client places the pointer (and the picture) itself, from where their own eye looks. */
         final boolean clientPointer;
         /**
@@ -369,6 +374,8 @@ public final class Views implements Listener {
             this.layers = layers;
             this.openedAt = Platform.tick();
             this.deadline = openedAt + REVEAL_TIMEOUT;
+            this.movingDeadline = deadline;
+            if (physics) this.movingOpeningPicture = canvas.copy();
             this.pointerId = pointer == null ? -1 : pointer.getEntityId();
             this.cursorX = canvas.width() / 2.0;
             this.cursorY = canvas.height() / 2.0;
@@ -421,7 +428,8 @@ public final class Views implements Listener {
     }
 
     public boolean seated(Player player) {
-        return views.containsKey(player.getUniqueId());
+        ViewImpl view = views.get(player.getUniqueId());
+        return view != null && (!view.physics || view.revealed);
     }
 
     /**
@@ -603,7 +611,7 @@ public final class Views implements Listener {
             d.setPersistent(false);
             d.setVisibleByDefault(false);
         });
-        player.showEntity(plugin, target);
+        if (!physics) player.showEntity(plugin, target);
         if (vehicle != null) player.showEntity(plugin, vehicle);
         if (camera != null) player.showEntity(plugin, camera);
 
@@ -619,19 +627,13 @@ public final class Views implements Listener {
         }
         if (!physics) player.getPersistentDataContainer().set(returnKey, PersistentDataType.STRING, encode(from));
         // An empty hotbar until they get up, or scrolling would pop up the held item's name.
-        pipeline.conceal(player, true);
+        if (!physics) pipeline.conceal(player, true);
         // The sidebar, boss bars and action bar of other plugins, whatever pack's shaders are in use: what the view's options
         // say, else the config (Pipeline.hideHud).
-        pipeline.hideHud(player, options.hud() != null ? options.hud() : settings.hideHud);
+        if (!physics) pipeline.hideHud(player, options.hud() != null ? options.hud() : settings.hideHud);
         // Behind a kept overlay the world is a still picture: no particles over it (Pipeline.hideParticles).
         if (keeps) pipeline.hideParticles(player, true);
-        pipeline.watch(player, new Pipeline.Mouse() {
-            @Override public void turned(float yaw, float pitch) { Views.this.turned(view, yaw, pitch); }
-            @Override public void teleported() { view.awaitingTeleport = false; }
-            @Override public void clicked() { Views.this.clicked(view); }
-            @Override public void tickEnded() { Views.this.tickEnded(view); }
-            @Override public void dropped() { Views.this.dropped(view); }
-        }, view.pointerId);
+        if (!physics) watchMouse(player, view);
         if (!targetable) {
             // Hides the first-person arm; nobody else sees the seated player at all.
             player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, PotionEffect.INFINITE_DURATION, 0, false, false, false));
@@ -639,7 +641,6 @@ public final class Views implements Listener {
         }
         // Rain and snow are drawn between the camera and the picture: clear skies for this player only.
         if (!physics) player.setPlayerWeather(WeatherType.CLEAR);
-        if (physics) restrictLocomotion(player);
         // A kept overlay's client starts taking the world now, while its panel is drawn and sent, so the round trip that
         // needs is over by the time the panel is there.
         // Their game is loading the pack again, on top of another plugin's that replaced its shaders: nothing of the
@@ -651,6 +652,16 @@ public final class Views implements Listener {
             take(player, view);
         }
         return view;
+    }
+
+    private void watchMouse(Player player, ViewImpl view) {
+        pipeline.watch(player, new Pipeline.Mouse() {
+            @Override public void turned(float yaw, float pitch) { Views.this.turned(view, yaw, pitch); }
+            @Override public void teleported() { view.awaitingTeleport = false; }
+            @Override public void clicked() { Views.this.clicked(view); }
+            @Override public void tickEnded() { Views.this.tickEnded(view); }
+            @Override public void dropped() { Views.this.dropped(view); }
+        }, view.pointerId);
     }
 
     /**
@@ -985,6 +996,7 @@ public final class Views implements Listener {
             }
             if (packLoading.test(p)) return false;
             v.packBy = 0;
+            if (v.physics) v.movingDeadline = now + REVEAL_TIMEOUT;
             // Their game declined ours sent again, or failed to load it: the view could not be drawn.
             String lost = packLost.apply(p);
             if (lost != null) {
@@ -1005,11 +1017,32 @@ public final class Views implements Listener {
                 return false;
             }
         }
-        if (now < v.deadline && !sender.delivered(v.player, v.wall)) return false;
+        boolean delivered = sender.delivered(v.player, v.wall);
         OpenTrace.Open trace = OpenTrace.of(v.player);
+        if (v.physics) {
+            if (now >= v.movingDeadline && (!v.movingMapsAcknowledged || !delivered)) {
+                close(p, CloseReason.INTERRUPTED);
+                Platform.send(p, Component.text("The inventory picture did not reach the client. Try again.", NamedTextColor.RED));
+                return false;
+            }
+            if (!delivered) return false;
+            if (!v.movingMapsAcknowledged) {
+                if (!v.confirmingMovingMaps) {
+                    v.confirmingMovingMaps = true;
+                    if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.DELIVERED);
+                    v.cancelMovingConfirmation = pipeline.checkClientCaughtUp(p, () -> serverThread(v).execute(() -> {
+                        if (views.get(v.player) != v || v.closed) return;
+                        v.movingMapsAcknowledged = true;
+                        if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.MAPS_ACK);
+                        look(v);
+                    }));
+                }
+                return false;
+            }
+        } else if (now < v.deadline && !delivered) return false;
         if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.DELIVERED);
         if (v.physics) {
-            revealMoving(p, v);
+            return revealMoving(p, v);
         } else if (v.keeps) {
             // Taking the world since it opened (see take): kept once the client has had long enough with the
             // signature, or at the latest when keepBy is up.
@@ -1215,16 +1248,43 @@ public final class Views implements Listener {
         shownTo(p, v);
     }
 
-    private void revealMoving(Player player, ViewImpl view) {
+    private boolean revealMoving(Player player, ViewImpl view) {
+        try {
+            if (!view.content.beforeMovingViewShown(view)) {
+                close(player, CloseReason.INTERRUPTED);
+                return false;
+            }
+        } catch (RuntimeException | LinkageError error) {
+            failed("preparing a moving view", error);
+            close(player, CloseReason.INTERRUPTED);
+            return false;
+        }
+        var look = player.getLocation();
+        boolean grounded = player.isOnGround();
+        if (player.isInsideVehicle() || !grounded && steering(view.lastInput)
+                || grounded && view.lastInput != null && view.lastInput.isJump()) {
+            close(player, CloseReason.INTERRUPTED);
+            return false;
+        }
+        view.returnYaw = look.getYaw();
+        view.returnPitch = look.getPitch();
         waiting.remove(view);
         view.revealed = true;
+        view.movingOpeningPicture = null;
         view.aligning = true;
         view.keepBy = Platform.tick() + SETTLE_TIMEOUT;
         followClickTarget(player, view);
+        pipeline.conceal(player, true);
+        watchMouse(player, view);
+        pipeline.hideHud(player, view.options.hud() != null ? view.options.hud() : settings.hideHud);
+        restrictLocomotion(player);
+        player.showEntity(plugin, view.target);
+        movePointer(view);
         player.showEntity(plugin, view.pointer);
         view.wall.showMoving(player, view.pointerId, List.of(nms.rotate(view.refYaw, false, 0f, false)));
         pipeline.afterClientCaughtUp(player, () -> view.aligning = false);
         shownTo(player, view);
+        return true;
     }
 
     // Vanilla's air acceleration is independent of movement_speed; let the player steer once the view closes.
@@ -1606,7 +1666,7 @@ public final class Views implements Listener {
         if (pointer == null) return;
         // A kept overlay's pointer shows once the turn to its axis has been taken: before that it is drawn from wherever
         // the player was looking.
-        Pointer shape = v.aligning ? Pointer.HIDDEN : v.shape;
+        Pointer shape = v.aligning && !v.physics ? Pointer.HIDDEN : v.shape;
         Player viewer = v.physics ? v.player() : null;
         float cursorLift = viewer == null ? 0f : (float) (viewer.getEyeHeight() - viewer.getHeight());
         if (shape != v.shownShape || cursorLift != v.shownCursorLift) {
@@ -1642,7 +1702,7 @@ public final class Views implements Listener {
             if (p == null) continue;
             Canvas canvas;
             try {
-                canvas = v.content.canvas();
+                canvas = v.movingOpeningPicture != null ? v.movingOpeningPicture : v.content.canvas();
             } catch (RuntimeException | LinkageError e) {
                 // One broken view must not stop the list, and with it every screen, from being sent.
                 failed("giving its canvas", e);
@@ -1693,6 +1753,7 @@ public final class Views implements Listener {
             }
             ViewImpl gone = views.remove(player.getUniqueId());
             gone.closed = true;
+            gone.cancelMovingConfirmation.run();
             waiting.remove(gone);
             pipeline.unwatch(player.getUniqueId());
             try {
@@ -1705,6 +1766,7 @@ public final class Views implements Listener {
         ViewImpl v = views.remove(player.getUniqueId());
         if (v == null) return;
         v.closed = true;
+        v.cancelMovingConfirmation.run();
         waiting.remove(v);
         OpenTrace.Open trace = OpenTrace.of(player.getUniqueId());
         if (trace != null && trace.of(v) && !v.revealed) trace.finish("closed (" + reason + ") before it was shown");
@@ -1727,7 +1789,12 @@ public final class Views implements Listener {
             int left = own.getDuration() - (Platform.tick() - v.openedAt);
             own = left > 0 ? new PotionEffect(own.getType(), left, own.getAmplifier(), own.isAmbient(), own.hasParticles(), own.hasIcon()) : null;
         }
-        if (v.targetable) restoreClient(player);
+        if (v.physics) {
+            if (v.revealed) {
+                v.wall.despawn(player.getWorld() == v.wall.world ? nms.rotate(v.returnYaw, false, v.returnPitch, false) : null);
+                restoreClient(player);
+            }
+        } else if (v.targetable) restoreClient(player);
         else restore(player, v.previousMode, own);
         if (v.heldSlot >= 0 && player.isOnline()) player.getInventory().setHeldItemSlot(v.heldSlot);
         if (!v.physics) {
@@ -1739,7 +1806,7 @@ public final class Views implements Listener {
             ViewImpl other = e instanceof Player ? views.get(e.getUniqueId()) : null;
             return other != null && !other.targetable;
         });
-        v.wall.despawn();
+        if (!v.physics || !v.revealed) v.wall.despawn();
         if (v.layers != null) v.layers.wall.despawn();
         player.getPersistentDataContainer().remove(returnKey);
         for (Map.Entry<Key, Boolean> held : v.held.entrySet()) {
@@ -1867,7 +1934,7 @@ public final class Views implements Listener {
     public void onRightClick(PlayerInteractEntityEvent e) {
         ViewImpl v = of(e.getPlayer());
         if (v == null) {
-            if (views.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
+            if (seated(e.getPlayer())) e.setCancelled(true);
             return;
         }
         e.setCancelled(true);
@@ -1881,12 +1948,12 @@ public final class Views implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInteract(PlayerInteractEvent e) {
-        if (views.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
+        if (seated(e.getPlayer())) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onScroll(PlayerItemHeldEvent e) {
-        if (!views.containsKey(e.getPlayer().getUniqueId())) return;
+        if (!seated(e.getPlayer())) return;
         e.setCancelled(true); // the client snaps back, so the next scroll is again ±1 from the real slot
         ViewImpl v = of(e.getPlayer());
         if (v == null) return;
@@ -1929,7 +1996,7 @@ public final class Views implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onSwapHands(PlayerSwapHandItemsEvent e) {
-        if (!views.containsKey(e.getPlayer().getUniqueId())) return;
+        if (!seated(e.getPlayer())) return;
         e.setCancelled(true);
         ViewImpl v = of(e.getPlayer());
         if (v == null) return;
@@ -1951,18 +2018,18 @@ public final class Views implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onDrop(PlayerDropItemEvent e) {
-        if (views.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true); // their hand looks empty; the real item stays put
+        if (seated(e.getPlayer())) e.setCancelled(true); // their hand looks empty; the real item stays put
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInventoryClick(InventoryClickEvent e) {
-        if (e.getWhoClicked() instanceof Player p && views.containsKey(p.getUniqueId())) e.setCancelled(true);
+        if (e.getWhoClicked() instanceof Player p && seated(p)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onChat(AsyncPlayerChatEvent e) {
         ViewImpl v = views.get(e.getPlayer().getUniqueId());
-        if (v == null) return;
+        if (v == null || v.physics && !v.revealed) return;
         e.setCancelled(true);
         String text = e.getMessage();
         Threads.on(plugin, e.getPlayer(), () -> {
@@ -1995,19 +2062,19 @@ public final class Views implements Listener {
     public void onTargetableAttack(EntityDamageByEntityEvent e) {
         if (!(e.getDamager() instanceof Player p)) return;
         ViewImpl v = views.get(p.getUniqueId());
-        if (v != null && v.targetable) e.setCancelled(true);
+        if (v != null && v.targetable && seated(p)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onTargetableBreak(BlockBreakEvent e) {
         ViewImpl v = views.get(e.getPlayer().getUniqueId());
-        if (v != null && v.targetable) e.setCancelled(true);
+        if (v != null && v.targetable && seated(e.getPlayer())) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onMovingBlockDamage(BlockDamageEvent e) {
         ViewImpl v = views.get(e.getPlayer().getUniqueId());
-        if (v != null && v.physics) e.setCancelled(true);
+        if (v != null && v.physics && v.revealed) e.setCancelled(true);
     }
 
     /** A server-placed pointer's player got off their armour stand some other way than sneaking (see onInput). */

@@ -1202,7 +1202,7 @@ public final class Shaders {
                     ivec3 b = mcb_fetch(ivec2(1, 1));
                     if (layer) return a == @M3@ && b == @M3@ ? 7 : 0;
                     if (a == @M2@ && b == @M3@) return 1;
-                    if (a == @M3@ && b == @M3@) return 3;
+                    if (a == @M3@ && b == @M3@) return mcb_fetch(ivec2(5, 1)) == @M2@ ? 4 : 3;
                     if (a == @M3@ && b == @M2@) return 4;
                     return 0;
                 }
