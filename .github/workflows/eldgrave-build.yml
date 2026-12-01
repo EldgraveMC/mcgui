@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  MCGUI_VERSION: 0.8.8+eldgrave.1
+  MCGUI_VERSION: 0.8.8+eldgrave.2
 
 jobs:
   build:

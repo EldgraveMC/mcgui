@@ -120,10 +120,15 @@ public final class Framework implements UIFramework, Listener {
             // Other plugins' packs that replace the text shader, as they lie on disk now (their last start's): one is
             // merged into ours so both draw (ForeignShaders).
             java.nio.file.Path plugins = plugin.getDataFolder().toPath().toAbsolutePath().getParent();
-            java.util.List<ForeignShaders.Found> foreign = settings.mergeShaders && settings.packMode != Settings.PackMode.OFF
+            boolean oraxenMerge = settings.mergeShaders && settings.packMode == Settings.PackMode.EXTERNAL
+                    && settings.packPublicUrl.isBlank() && !settings.oraxenBetterHudSource.isBlank();
+            if (!oraxenMerge && !settings.oraxenBetterHudSource.isBlank()) {
+                plugin.getLogger().warning("oraxen-betterhud-source requires external mode, an empty public-url and merge-shaders enabled.");
+            }
+            java.util.List<ForeignShaders.Found> foreign = settings.mergeShaders && settings.packMode != Settings.PackMode.OFF && !oraxenMerge
                     ? foreignNow(plugins) : java.util.List.of();
             pack = new ResourcePack(settings, palette, plugin.getDataFolder().toPath(), plugin.getLogger(), foreign);
-            if (settings.mergeShaders && settings.packMode != Settings.PackMode.OFF) {
+            if (settings.mergeShaders && settings.packMode != Settings.PackMode.OFF && !oraxenMerge) {
                 // A plugin that builds its pack as it starts, after MC GUI has (a pack plugin, which MC GUI starts
                 // before so it can bundle ours): served or uploaded from here, ours is merged again and sent again
                 // once that pack is seen, so a changed shader needs one restart and not two (and Nexo's or
@@ -162,9 +167,10 @@ public final class Framework implements UIFramework, Listener {
             // whenever their pack changes on disk.
             if (pack.mergedElsewhere()) {
                 // Only the pack plugins this server has: another's zip left on disk (Oraxen's after a move to Nexo) is nobody's.
-                MergeCheck check = new MergeCheck(plugin.getDataFolder().toPath().toAbsolutePath().getParent(), pack.bytes, plugin.getLogger(),
-                        name -> Bukkit.getPluginManager().getPlugin(name) != null);
-                tasks.add(Threads.asyncTimer(plugin, check::run, 20 * 10, 20 * 30));
+                Runnable check = oraxenMerge ? pack.mergeBeforeOraxenUpload(plugin, plugins.resolve(settings.oraxenBetterHudSource))
+                        : new MergeCheck(plugins, pack.bytes, plugin.getLogger(),
+                                name -> Bukkit.getPluginManager().getPlugin(name) != null)::run;
+                tasks.add(Threads.asyncTimer(plugin, check, 20 * 10, 20 * 30));
             }
         } catch (Exception e) {
             plugin.getLogger().log(Level.SEVERE, "Could not build or serve the resource pack", e);

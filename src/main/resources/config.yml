@@ -221,6 +221,9 @@ resource-pack:
   # plugin) is merged within a minute of writing it and players online are sent the pack again (serve
   # and upload; with external, on the next restart). The console says what was merged.
   merge-shaders: true
+  # External mode with Oraxen hosting: a BetterHud-generated folder or ZIP relative to plugins/.
+  # Empty keeps the standard pack workflow. Example: "BetterHud/build.zip".
+  oraxen-betterhud-source: ""
 
 screens:
   # Map data sent to each player, in bytes per second as it goes over the network, compressed. One map pixel

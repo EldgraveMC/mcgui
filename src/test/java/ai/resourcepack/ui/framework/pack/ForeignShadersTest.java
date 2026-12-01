@@ -138,6 +138,75 @@ class ForeignShadersTest {
         }
     }
 
+    @Test
+    void oraxenRegenerationRestoresDroppedMetadataAndRunsBothShaders(@TempDir Path dir) throws Exception {
+        Path root = Path.of(getClass().getResource("/foreign-shaders/betterhud-2.2.0/pack.mcmeta").toURI()).getParent();
+        var original = files(root);
+        var source = new LinkedHashMap<>(original);
+        String vsh = "assets/minecraft/shaders/core/text.vsh";
+        String oldShader = "// mcb_old: outdated MC GUI\n";
+        source.put("uiengine_merged_97/" + vsh, utf8(oldShader));
+        String hudMeta = MergeCheck.text(source.get("pack.mcmeta")).replace("\"entries\":[",
+                "\"entries\":[{\"directory\":\"uiengine_merged_97\",\"formats\":[97,97]},");
+        source.put("pack.mcmeta", utf8(hudMeta));
+        var oraxen = new LinkedHashMap<>(original);
+        oraxen.put("pack.mcmeta", utf8("""
+                {"pack":{"description":"Oraxen","min_format":75,"max_format":[97,1]},
+                 "overlays":{"entries":[{"directory":"models","min_format":97,"max_format":[97,1]}]},
+                 "custom":{"kept":true}}
+                """));
+        String gun = "models/assets/eldgrave/models/item/rifle.json";
+        oraxen.put(gun, utf8("gun model"));
+        oraxen.put("uiengine_26_3/" + vsh, utf8(oldShader));
+        byte[] fresh = ours(dir);
+        PackSource hud = PackSource.ofBytes("build.zip", source);
+        var prepared = OraxenPackMerge.prepare(fresh, hud, oraxen);
+        var updates = prepared.files();
+        oraxen.putAll(updates);
+        var meta = MergeCheck.meta(oraxen);
+        var overlays = MergeCheck.overlays(meta);
+        assertTrue(meta.getAsJsonObject("custom").get("kept").getAsBoolean());
+        assertEquals(null, MergeCheck.invalidOverlays(overlays));
+        assertEquals("gun model", MergeCheck.text(oraxen.get(gun)));
+        assertTrue(meta.toString().contains("betterhud_26_3"));
+        for (Shaders.Dialect dialect : Shaders.Dialect.values()) {
+            int[] format = MergeCheck.FORMATS[dialect.ordinal()];
+            String shader = "assets/minecraft/shaders/core/" + dialect.textShader();
+            for (String stage : List.of(".vsh", ".fsh")) {
+                var active = MergeCheck.resolve(oraxen, overlays, format, shader + stage);
+                String code = MergeCheck.text(active.bytes());
+                assertTrue(active.where().startsWith(ForeignShaders.DIRECTORY), active.where());
+                assertTrue(code.contains("#define HEIGHT_BIT 13"), dialect + stage);
+                assertTrue(code.contains(stage.equals(".vsh") ? Shaders.VERTEX_BASE : Shaders.FRAGMENT_BASE));
+                assertFalse(code.contains("mcb_old"));
+            }
+        }
+        var rerun = OraxenPackMerge.prepare(fresh, hud, oraxen).files();
+        assertEquals(MergeCheck.text(updates.get("pack.mcmeta")), MergeCheck.text(rerun.get("pack.mcmeta")));
+        assertEquals(updates.keySet(), rerun.keySet());
+        Path output = dir.resolve("oraxen.zip");
+        Files.write(output, ForeignShaders.zip(oraxen));
+        try (var zip = new java.util.zip.ZipFile(output.toFile())) {
+            var check = new MergeCheck(dir, prepared.shaderReference(), LOG, name -> true);
+            assertEquals(List.of(), check.check(zip, new java.util.TreeSet<>()));
+        }
+    }
+
+    @Test
+    void oraxenDoesNotReplaceAnUnrelatedThirdTextShader(@TempDir Path dir) throws Exception {
+        Path root = Path.of(getClass().getResource("/foreign-shaders/betterhud-2.2.0/pack.mcmeta").toURI()).getParent();
+        var original = files(root);
+        var oraxen = new LinkedHashMap<>(original);
+        oraxen.put("betterhud_26_3/assets/minecraft/shaders/core/text.fsh", utf8("// third plugin"));
+        var error = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> OraxenPackMerge.prepare(ours(dir), PackSource.ofBytes("build.zip", original), oraxen));
+        assertTrue(error.getMessage().contains("Additional text shader"), error.getMessage());
+    }
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
     /** A foreign shader in 26.2's form (no layout(location), as ItemsAdder lists for 26.3 too) is not merged for 26.3. */
     @Test
     void anOlderFormShaderIsNotMergedFor263() {

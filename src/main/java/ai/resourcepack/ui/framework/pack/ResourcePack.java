@@ -119,6 +119,10 @@ public final class ResourcePack implements AutoCloseable {
 
     private record Merged(byte[] zip, ForeignShaders.Found with) {}
 
+    public Runnable mergeBeforeOraxenUpload(org.bukkit.plugin.Plugin plugin, Path betterHud) {
+        return OraxenPackHook.register(plugin, betterHud, own);
+    }
+
     /** {@link #own} with [foreign]'s text shader merged in, if there is exactly one and it merges anywhere; said in the console. */
     private Merged mergeIn(List<ForeignShaders.Found> foreign) throws IOException {
         if (settings.mergeShaders && foreign.size() == 1) {
