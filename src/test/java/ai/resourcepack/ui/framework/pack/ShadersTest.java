@@ -1,5 +1,6 @@
 package ai.resourcepack.ui.framework.pack;
 
+import ai.resourcepack.ui.framework.api.Canvas;
 import ai.resourcepack.ui.framework.render.Palette;
 import org.junit.jupiter.api.Test;
 
@@ -10,6 +11,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -18,6 +20,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ShadersTest {
     private static final Palette PALETTE = new Palette(c -> 0xFF000000 | (c * 0x9E3779B1));
+
+    @Test
+    void movingTilesKeepTheirOwnMarkerAndUseTheCanvasCache() {
+        Canvas canvas = new Canvas(PALETTE, 10, 6, () -> {});
+        var snapshot = canvas.snapshot();
+        byte[] fixed = snapshot.tile(0, Canvas.Encoding.HI_TILED);
+        byte[] moving = snapshot.tile(0, Canvas.Encoding.HI_MOVING);
+        assertEquals(PALETTE.markerId[3], fixed[129]);
+        assertEquals(PALETTE.markerId[2], moving[129]);
+        assertSame(moving, canvas.snapshot().tile(0, Canvas.Encoding.HI_MOVING));
+        assertSame(fixed, canvas.snapshot().tile(0, Canvas.Encoding.HI_TILED));
+        assertEquals(0xF5960C, Shaders.movingPointerRgb(10, 7, 12, 90));
+        assertTrue(Shaders.textVsh(Shaders.Dialect.V26_3, PALETTE).contains("gl_VertexIndex & 3"));
+        assertFalse(Shaders.textVsh(Shaders.Dialect.V26_2, PALETTE).contains("gl_VertexIndex & 3"));
+    }
 
     /**
      * Every symbol colour, put through the hash and displacement tree each text shader really carries, comes back as

@@ -179,6 +179,9 @@ class ForeignShadersTest {
                 assertTrue(code.contains("#define HEIGHT_BIT 13"), dialect + stage);
                 assertTrue(code.contains(stage.equals(".vsh") ? Shaders.VERTEX_BASE : Shaders.FRAGMENT_BASE));
                 assertFalse(code.contains("mcb_old"));
+                if (dialect == Shaders.Dialect.V26_3 && stage.equals(".vsh")) {
+                    assertTrue(code.contains("bool mcbMovingCursor = true"));
+                }
             }
         }
         var rerun = OraxenPackMerge.prepare(fresh, hud, oraxen).files();

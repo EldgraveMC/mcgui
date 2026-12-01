@@ -50,6 +50,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDismountEvent;
@@ -227,6 +228,7 @@ public final class Views implements Listener {
         final MapWall wall;
         final ViewOptions options;
         final boolean targetable;
+        final boolean physics;
         /** The player's client places the pointer (and the picture) itself, from where their own eye looks. */
         final boolean clientPointer;
         /**
@@ -316,6 +318,7 @@ public final class Views implements Listener {
         long lastClickTick = -10, lastRightClickTick = -10;
         Pointer shape = Pointer.ARROW;
         Pointer shownShape = null;
+        float shownCursorLift;
         int lastPointerX = -1, lastPointerY = -1;
         /** The player has moved the pointer off the centre it opens on; until then it is not reported (see report). */
         boolean pointerMoved;
@@ -334,7 +337,8 @@ public final class Views implements Listener {
         /** A look at this view, still opening, is queued on its server thread (see progressed). */
         final java.util.concurrent.atomic.AtomicBoolean showQueued = new java.util.concurrent.atomic.AtomicBoolean();
 
-        ViewImpl(Player p, ViewContent content, Canvas canvas, MapWall wall, ViewOptions options, boolean targetable, boolean clientPointer, boolean keeps,
+        ViewImpl(Player p, ViewContent content, Canvas canvas, MapWall wall, ViewOptions options, boolean targetable, boolean physics,
+                 boolean clientPointer, boolean keeps,
                  double speed, ArmorStand vehicle, Location seat, LivingEntity camera, Interaction target, TextDisplay pointer, TextDisplay notice,
                  BlockDisplay glow, Location returnTo, Location cameraAt, LayerSet layers) {
             this.player = p.getUniqueId();
@@ -343,6 +347,8 @@ public final class Views implements Listener {
             this.wall = wall;
             this.options = options;
             this.targetable = targetable;
+            this.physics = physics;
+            if (physics) this.lastInput = p.getCurrentInput();
             this.clientPointer = clientPointer;
             this.keeps = keeps;
             this.glow = glow;
@@ -359,7 +365,7 @@ public final class Views implements Listener {
             this.previousWeather = p.getPlayerWeather();
             this.previousInvisibility = targetable ? null : p.getPotionEffect(PotionEffectType.INVISIBILITY);
             this.returnTo = returnTo;
-            this.privateView = new PrivateView(wall, cameraAt, !keeps);
+            this.privateView = new PrivateView(wall, cameraAt, !keeps && !physics);
             this.layers = layers;
             this.openedAt = Platform.tick();
             this.deadline = openedAt + REVEAL_TIMEOUT;
@@ -474,12 +480,19 @@ public final class Views implements Listener {
         // neither moves when it opens nor turns with the pointer. Its frames lie at the camera and its maps place
         // themselves in the window, so its wall is only a set of map ids.
         // The signature map takes the id after the tiles', which must stay inside the views' ids (VIEW_ID_SPAN).
-        Location eye = settings.clientPointer && options.overlay() && canvas.tiles() < span
+        boolean physics = content.preservePlayerPhysics();
+        if (physics && (!settings.clientPointer || !nms.supportsMovingFrames() || !options.overlay() || canvas.tiles() >= span
+                || canvas.cols() > 16 || canvas.rows() > 16
+                || Shaders.Dialect.of(ClientVersion.protocol(player)) != Shaders.Dialect.V26_3
+                || player.isInsideVehicle())) {
+            throw new IllegalStateException("A physics-preserving overlay needs a 26.3 client, a canvas up to 16 by 16 maps, and no vehicle");
+        }
+        Location eye = physics ? player.getEyeLocation() : settings.clientPointer && options.overlay() && canvas.tiles() < span
                 && runsOverlayChain(player) ? overlayEye(player) : null;
-        boolean keeps = eye != null;
-        boolean targetable = content.keepPlayerTargetable();
-        if (targetable && !keeps) throw new IllegalStateException("A targetable view needs an in-place overlay");
-        MapWall wall = keeps ? new MapWall(player.getWorld(), eye.getBlockX(), eye.getBlockY(), eye.getBlockZ(),
+        boolean keeps = !physics && eye != null;
+        boolean targetable = physics || content.keepPlayerTargetable();
+        if (targetable && eye == null) throw new IllegalStateException("A targetable view needs an in-place overlay");
+        MapWall wall = keeps || physics ? new MapWall(player.getWorld(), eye.getBlockX(), eye.getBlockY(), eye.getBlockZ(),
                 cardinal(player).getOppositeFace(), canvas.cols(), canvas.rows(), base) : inFront(player, canvas.cols(), canvas.rows(), fov, base);
         if (wall == null) throw new IllegalStateException("There isn't enough room around " + player.getName() + " for a view");
         World world = wall.world;
@@ -495,17 +508,18 @@ public final class Views implements Listener {
         if (clientPointer) {
             eye.setYaw(cam.getYaw());
             cam = eye;
-            seat = cam.clone().subtract(0, standingEyeHeight(player), 0);
+            if (!physics) seat = cam.clone().subtract(0, standingEyeHeight(player), 0);
         }
         // On their client only, and not yet: the maps go out first, and the frames only appear once they can show them.
         // In the camera's block whatever the pointer, so no camera turn culls them: F5's view from the front turns a
         // mannequin camera half round as much as a player's own (the maps place themselves, HI_TILED).
         wall.spawnFor(nms, player, MapWall.Stack.at(cam));
         double speed = speedFor(player, canvas, clientPointer);
+        if (physics) speed = Math.ceil(speed); // Integral pixel/degree speed shared with the shader.
         LayerSet layers = null;
         // After the tiles' ids and an overlay's signature's (MapWall.signatureMapId).
         int layerMaps = Math.min(settings.hoverLayers, span - canvas.tiles() - 1);
-        if (clientPointer && layerMaps > 0) {
+        if (clientPointer && !physics && layerMaps > 0) {
             // Hover layers carry the speed to the shader in steps: the server's cursor goes by the same.
             speed = Shaders.layerSpeed(speed);
             MapWall row = new MapWall(world, wall.anchorX, wall.anchorY, wall.anchorZ, wall.facing, layerMaps, 1, base + canvas.tiles() + 1);
@@ -530,9 +544,9 @@ public final class Views implements Listener {
         });
         // Right-clicks need something to hit: an invisible Interaction just in front of the camera, or, when
         // the camera turns, a tiny one round the eye, which a look in any direction hits first.
-        Location ahead = clientPointer ? cam.clone().subtract(0, CLIENT_TARGET / 2, 0)
+        float targetSize = physics ? 2.5f : clientPointer ? CLIENT_TARGET : 1f;
+        Location ahead = clientPointer ? cam.clone().subtract(0, targetSize / 2, 0)
                 : cam.clone().add(cam.getDirection().multiply(1.5)).subtract(0, 0.5, 0);
-        float targetSize = clientPointer ? CLIENT_TARGET : 1f;
         Interaction target = world.spawn(ahead, Interaction.class, i -> {
             i.setInteractionWidth(targetSize);
             i.setInteractionHeight(targetSize);
@@ -544,7 +558,7 @@ public final class Views implements Listener {
         // Ahead on the flagged axis for a client-placed pointer, where its distance tells the shader the speed. Either
         // pointer is square to the axis, facing the camera, never turned to it: F5's view from the front turns the
         // camera half round, and the shader turns the server's pointer with it (a billboard would face it already).
-        if (clientPointer) pointerAt.add(cam.getDirection().multiply(Shaders.clientPointerDistance(speed)));
+        if (clientPointer && !physics) pointerAt.add(cam.getDirection().multiply(Shaders.clientPointerDistance(speed)));
         pointerAt.setYaw(MapWall.yawFacing(wall.facing.getModX(), wall.facing.getModZ()));
         pointerAt.setPitch(0);
         TextDisplay pointer = world.spawn(pointerAt, TextDisplay.class, d -> {
@@ -556,6 +570,7 @@ public final class Views implements Listener {
             d.setBillboard(Display.Billboard.FIXED);
             d.setBrightness(new Display.Brightness(15, 15));
             d.setTeleportDuration(clientPointer ? 0 : 1);
+            if (physics) d.setTextOpacity((byte) Shaders.turnHint(0));
             // With an interpolation duration, the render state the client builds after the first change is an
             // interpolating one, which Lunar Client's Turbo Entity Mode never bakes (see keepOutOfTurbo).
             d.setInterpolationDuration(1);
@@ -592,7 +607,7 @@ public final class Views implements Listener {
         if (vehicle != null) player.showEntity(plugin, vehicle);
         if (camera != null) player.showEntity(plugin, camera);
 
-        ViewImpl view = new ViewImpl(player, content, canvas, wall, options, targetable, clientPointer, keeps, speed, vehicle, seat, camera, target, pointer, notice,
+        ViewImpl view = new ViewImpl(player, content, canvas, wall, options, targetable, physics, clientPointer, keeps, speed, vehicle, seat, camera, target, pointer, notice,
                 glow, from, cam, layers);
         views.put(player.getUniqueId(), view);
         if (trace != null) trace.view(view, keeps ? "overlay" : options.overlay() ? "overlay, world live round it" : "fullscreen");
@@ -602,7 +617,7 @@ public final class Views implements Listener {
             player.getPersistentDataContainer().set(seatKey, PersistentDataType.STRING, player.getGameMode().name());
             player.setGameMode(GameMode.ADVENTURE);
         }
-        player.getPersistentDataContainer().set(returnKey, PersistentDataType.STRING, encode(from));
+        if (!physics) player.getPersistentDataContainer().set(returnKey, PersistentDataType.STRING, encode(from));
         // An empty hotbar until they get up, or scrolling would pop up the held item's name.
         pipeline.conceal(player, true);
         // The sidebar, boss bars and action bar of other plugins, whatever pack's shaders are in use: what the view's options
@@ -623,7 +638,8 @@ public final class Views implements Listener {
             for (Player other : Bukkit.getOnlinePlayers()) if (other != player) Threads.now(plugin, other, () -> other.hidePlayer(plugin, player));
         }
         // Rain and snow are drawn between the camera and the picture: clear skies for this player only.
-        player.setPlayerWeather(WeatherType.CLEAR);
+        if (!physics) player.setPlayerWeather(WeatherType.CLEAR);
+        if (physics) restrictLocomotion(player);
         // A kept overlay's client starts taking the world now, while its panel is drawn and sent, so the round trip that
         // needs is over by the time the panel is there.
         // Their game is loading the pack again, on top of another plugin's that replaced its shaders: nothing of the
@@ -930,13 +946,23 @@ public final class Views implements Listener {
             // The panel grew (something opened past it): its new tiles' frames, once their maps have reached the client.
             if (!v.wall.allShown() && sender.delivered(v.player, v.wall)) v.wall.showTo(p);
         }
+        if (v.physics) {
+            boolean grounded = p.isOnGround();
+            if (p.isInsideVehicle() || !grounded && steering(v.lastInput)
+                    || grounded && v.lastInput != null && v.lastInput.isJump()) {
+                close(p, CloseReason.INTERRUPTED);
+                return;
+            }
+            if (!v.wall.allShown() && sender.delivered(v.player, v.wall)) v.wall.showMoving(p, v.pointerId, List.of());
+            followClickTarget(p, v);
+        }
         if (v.layers != null && v.revealed) frameLayers(p, v);
         // A client that never takes the teleport (another plugin cancelled it), or a kept overlay's turn, must not
         // leave the mouse dead.
         if (v.awaitingTeleport && now >= v.settleBy) v.awaitingTeleport = false;
         if (v.aligning && now >= v.keepBy) v.aligning = false;
         if (v.clientPointer) {
-            keepStill(p, v);
+            if (!v.physics) keepStill(p, v);
             settleClicks(v, now);
         }
         report(v);
@@ -968,7 +994,7 @@ public final class Views implements Listener {
             }
             // Sent away while it waited (up to 30 s), with no PlayerTeleportEvent (Folia, see keepStill): they stay where
             // they were sent, not seated again by take or reveal.
-            if (farFrom(p.getLocation(), v.returnTo)) {
+            if (!v.physics && farFrom(p.getLocation(), v.returnTo)) {
                 v.sentAway = true;
                 close(p, CloseReason.INTERRUPTED);
                 return false;
@@ -982,7 +1008,9 @@ public final class Views implements Listener {
         if (now < v.deadline && !sender.delivered(v.player, v.wall)) return false;
         OpenTrace.Open trace = OpenTrace.of(v.player);
         if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.DELIVERED);
-        if (v.keeps) {
+        if (v.physics) {
+            revealMoving(p, v);
+        } else if (v.keeps) {
             // Taking the world since it opened (see take): kept once the client has had long enough with the
             // signature, or at the latest when keepBy is up.
             if (!taken(p, v) && now < v.keepBy) return false;
@@ -1187,6 +1215,29 @@ public final class Views implements Listener {
         shownTo(p, v);
     }
 
+    private void revealMoving(Player player, ViewImpl view) {
+        waiting.remove(view);
+        view.revealed = true;
+        view.aligning = true;
+        view.keepBy = Platform.tick() + SETTLE_TIMEOUT;
+        followClickTarget(player, view);
+        player.showEntity(plugin, view.pointer);
+        view.wall.showMoving(player, view.pointerId, List.of(nms.rotate(view.refYaw, false, 0f, false)));
+        pipeline.afterClientCaughtUp(player, () -> view.aligning = false);
+        shownTo(player, view);
+    }
+
+    // Vanilla's air acceleration is independent of movement_speed; let the player steer once the view closes.
+    private static boolean steering(Input input) {
+        return input != null && (input.isForward() || input.isBackward() || input.isLeft() || input.isRight());
+    }
+
+    private void followClickTarget(Player player, ViewImpl view) {
+        var next = player.getEyeLocation().subtract(0, view.target.getInteractionHeight() / 2, 0);
+        var previous = view.target.getLocation();
+        if (next.distanceSquared(previous) > 1e-6) Platform.teleport(view.target, next);
+    }
+
     /** A traced open's view went out: its line is logged once the client answers the ping sent after it. */
     private void shownTo(Player p, ViewImpl v) {
         OpenTrace.Open trace = OpenTrace.of(v.player);
@@ -1251,6 +1302,15 @@ public final class Views implements Listener {
         }
         pipeline.hold(player, true);
         nms.resendMovement(player);
+    }
+
+    private void restrictLocomotion(Player player) {
+        for (Attribute a : HELD) {
+            if (a != Attribute.MOVEMENT_SPEED && a != Attribute.JUMP_STRENGTH && a != CAMERA_DISTANCE) continue;
+            AttributeInstance attr = player.getAttribute(a);
+            if (attr != null) Platform.addTransient(attr, new AttributeModifier(seatKey, -1,
+                    AttributeModifier.Operation.MULTIPLY_SCALAR_1, org.bukkit.inventory.EquipmentSlotGroup.ANY));
+        }
     }
 
     /** Undoes {@link #hold}, whether or not it was done: safe on every way out, and on join after a crash. */
@@ -1547,16 +1607,20 @@ public final class Views implements Listener {
         // A kept overlay's pointer shows once the turn to its axis has been taken: before that it is drawn from wherever
         // the player was looking.
         Pointer shape = v.aligning ? Pointer.HIDDEN : v.shape;
-        if (shape != v.shownShape) {
+        Player viewer = v.physics ? v.player() : null;
+        float cursorLift = viewer == null ? 0f : (float) (viewer.getEyeHeight() - viewer.getHeight());
+        if (shape != v.shownShape || cursorLift != v.shownCursorLift) {
             v.shownShape = shape;
+            v.shownCursorLift = cursorLift;
             int size = v.options.pointerSize() > 0 ? v.options.pointerSize() : Math.max(16, v.canvas.height() / 40);
             float s = (float) (size / 128.0 / (16 * GLYPH_PX));
             // Put the shape's hot pixel on the origin: the line is centred on the glyph's advance, and its top
             // is 10 glyph pixels above the origin.
             pointer.setTransformation(new Transformation(
-                    new Vector3f((shape.advance() / 2f - shape.hotX) * GLYPH_PX * s, (TOP_Y + shape.hotY) * GLYPH_PX * s, 0f),
+                    new Vector3f((shape.advance() / 2f - shape.hotX) * GLYPH_PX * s, cursorLift + (TOP_Y + shape.hotY) * GLYPH_PX * s, 0f),
                     new Quaternionf(), new Vector3f(s, s, s), new Quaternionf()));
-            int rgb = v.clientPointer ? Shaders.clientPointerRgb(v.wall.cols, v.wall.rows) : Shaders.pointerRgb(v.wall.cols, v.wall.rows);
+            int rgb = v.physics ? Shaders.movingPointerRgb(v.wall.cols, v.wall.rows, (int) v.speed, v.refYaw)
+                    : v.clientPointer ? Shaders.clientPointerRgb(v.wall.cols, v.wall.rows) : Shaders.pointerRgb(v.wall.cols, v.wall.rows);
             Platform.text(pointer, shape == Pointer.HIDDEN ? Component.empty()
                     : Component.text(String.valueOf(shape.glyph)).font(ResourcePack.POINTER_FONT).color(TextColor.color(rgb)));
         }
@@ -1588,8 +1652,8 @@ public final class Views implements Listener {
             if (canvas == null) continue;
             if (canvas.cols() != v.wall.cols || canvas.rows() != v.wall.rows) canvas = v.canvas;
             v.shown = canvas;
-            if (v.keeps) panel(v, canvas.snapshot());
-            Canvas.Encoding hi = Canvas.Encoding.HI_TILED;
+            if (v.keeps || v.physics) panel(v, canvas.snapshot());
+            Canvas.Encoding hi = v.physics ? Canvas.Encoding.HI_MOVING : Canvas.Encoding.HI_TILED;
             out.add(new MapSender.Assignment(p, v.wall, canvas, hi));
             // After the view's own, so a layer taken off as the picture under it changes goes out in the same pass.
             if (v.layers != null) out.add(new MapSender.Assignment(p, v.layers.wall, v.layers.canvas, Canvas.Encoding.HI));
@@ -1654,7 +1718,7 @@ public final class Views implements Listener {
         // Back where they were, facing where they faced, before the frames and the overlay's signature go: a kept
         // overlay's client shows the world as it was until then, so the first live frame is from the same spot.
         // Not when they have already gone to another world (the move closed the view), or were sent away: that is where they were sent.
-        if (player.isOnline() && player.getWorld() == v.wall.world && !v.sentAway) Platform.teleport(player, v.returnTo);
+        if (!v.physics && player.isOnline() && player.getWorld() == v.wall.world && !v.sentAway) Platform.teleport(player, v.returnTo);
         // On their own thread: on Folia a player sent far away is in another region than the seat's entities now.
         for (Entity e : v.entities()) Threads.now(plugin, e, e::remove);
         PotionEffect own = v.previousInvisibility;
@@ -1666,8 +1730,10 @@ public final class Views implements Listener {
         if (v.targetable) restoreClient(player);
         else restore(player, v.previousMode, own);
         if (v.heldSlot >= 0 && player.isOnline()) player.getInventory().setHeldItemSlot(v.heldSlot);
-        if (v.previousWeather != null) player.setPlayerWeather(v.previousWeather);
-        else player.resetPlayerWeather();
+        if (!v.physics) {
+            if (v.previousWeather != null) player.setPlayerWeather(v.previousWeather);
+            else player.resetPlayerWeather();
+        }
         // Players still seated stay hidden from everyone (see open), whatever this view hid of them.
         v.privateView.close(plugin, player, e -> {
             ViewImpl other = e instanceof Player ? views.get(e.getUniqueId()) : null;
@@ -1841,6 +1907,11 @@ public final class Views implements Listener {
             Threads.on(plugin, e.getPlayer(), () -> close(e.getPlayer(), CloseReason.PLAYER));
             return;
         }
+        if (v.physics && v.revealed && (now.isJump() && (was == null || !was.isJump())
+                || !e.getPlayer().isOnGround() && steering(now))) {
+            close(e.getPlayer(), CloseReason.PLAYER);
+            return;
+        }
         if (was == null || !v.revealed) return;
         edge(v, was.isForward(), now.isForward(), Key.UP);
         edge(v, was.isBackward(), now.isBackward(), Key.DOWN);
@@ -1933,6 +2004,12 @@ public final class Views implements Listener {
         if (v != null && v.targetable) e.setCancelled(true);
     }
 
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onMovingBlockDamage(BlockDamageEvent e) {
+        ViewImpl v = views.get(e.getPlayer().getUniqueId());
+        if (v != null && v.physics) e.setCancelled(true);
+    }
+
     /** A server-placed pointer's player got off their armour stand some other way than sneaking (see onInput). */
     @EventHandler
     public void onDismount(EntityDismountEvent e) {
@@ -1945,6 +2022,10 @@ public final class Views implements Listener {
     public void onTeleport(PlayerTeleportEvent e) {
         ViewImpl v = views.get(e.getPlayer().getUniqueId());
         if (v == null) return;
+        if (v.physics) {
+            if (e.getTo().getWorld() != e.getFrom().getWorld()) close(e.getPlayer(), CloseReason.INTERRUPTED);
+            return;
+        }
         // Before the reveal they still stand on their own feet, and reveal() would undo a teleport by
         // seating them: so a real move closes a view still loading too. A nudge (a move correction) does
         // not matter either way, as getting up puts them back where they opened it.
@@ -1976,7 +2057,7 @@ public final class Views implements Listener {
     @EventHandler(ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent e) {
         ViewImpl v = views.get(e.getPlayer().getUniqueId());
-        if (v != null && v.clientPointer && v.revealed) e.setVelocity(new Vector());
+        if (v != null && v.clientPointer && !v.physics && v.revealed) e.setVelocity(new Vector());
     }
 
     @EventHandler

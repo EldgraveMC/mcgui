@@ -45,6 +45,7 @@ public final class MapWall {
     /** A view's one viewer; null for a placed wall. */
     private Player owner;
     private Stack ownerStack;
+    private int[] movingFrames;
     private boolean shownToOwner;
     /**
      * A placed wall's: the players whose clients have its frames now, as a list (going through it makes nothing) and
@@ -305,6 +306,37 @@ public final class MapWall {
         return any;
     }
 
+    /** Both faces ride the same client player and share the same maps. Either can cover a frustum edge. */
+    public void showMoving(Player viewer, int pointerId, List<Object> first) {
+        if (nms == null || viewer != owner) throw new IllegalStateException("Only a view's own viewer is shown its frames");
+        if (movingFrames == null) movingFrames = new int[tiles()];
+        if (framed == null) framed = new boolean[tiles()];
+        var eye = viewer.getEyeLocation();
+        var random = ThreadLocalRandom.current();
+        List<Object> packets = new ArrayList<>(first);
+        for (int t = 0; t < entityIds.length; t++) {
+            if (framed[t] || !sends(t)) continue;
+            framed[t] = true;
+            movingFrames[t] = nms.nextEntityId(world);
+            packets.addAll(nms.frameAppears(entityIds[t], new UUID(random.nextLong(), random.nextLong()),
+                    eye.getBlockX(), eye.getBlockY(), eye.getBlockZ(), BlockFace.UP, mapId(t)));
+            packets.addAll(nms.frameAppears(movingFrames[t], new UUID(random.nextLong(), random.nextLong()),
+                    eye.getBlockX(), eye.getBlockY(), eye.getBlockZ(), BlockFace.DOWN, mapId(t)));
+        }
+        if (packets.isEmpty()) return;
+        int[] existing = viewer.getPassengers().stream().mapToInt(org.bukkit.entity.Entity::getEntityId).toArray();
+        int[] passengers = java.util.Arrays.copyOf(existing, existing.length + tiles() * 2 + 1);
+        int count = existing.length;
+        passengers[count++] = pointerId;
+        for (int t = 0; t < framed.length; t++) if (framed[t]) {
+            passengers[count++] = entityIds[t];
+            passengers[count++] = movingFrames[t];
+        }
+        packets.add(nms.passengers(viewer.getEntityId(), java.util.Arrays.copyOf(passengers, count)));
+        nms.send(viewer, nms.bundle(packets));
+        shownToOwner = true;
+    }
+
     /** Whether a frame of every tile {@link #sends} has been shown to the owner (see {@link #showTo}). */
     public boolean allShown() {
         int[] ids = entityIds;
@@ -402,6 +434,12 @@ public final class MapWall {
         }
         if (shownToOwner && owner.isOnline()) {
             int[] ids = entityIds;
+            if (movingFrames != null) {
+                int count = ids.length;
+                ids = java.util.Arrays.copyOf(ids, count + movingFrames.length);
+                for (int id : movingFrames) if (id != 0) ids[count++] = id;
+                ids = java.util.Arrays.copyOf(ids, count);
+            }
             if (signatureFrame >= 0) {
                 ids = java.util.Arrays.copyOf(ids, ids.length + 1);
                 ids[ids.length - 1] = signatureFrame;
@@ -411,6 +449,7 @@ public final class MapWall {
         nms = null;
         owner = null;
         ownerStack = null;
+        movingFrames = null;
         shownToOwner = false;
         entityIds = new int[0];
         tileOf = Map.of();

@@ -241,6 +241,12 @@ public final class Palette {
         return own;
     }
 
+    public byte[] markMovingTile(byte[] hi, int cols, int rows, int col, int row) {
+        byte[] tile = markTiled(hi, cols, rows, col, row, 0);
+        tile[129] = markerId[2];
+        return tile;
+    }
+
     /**
      * An overlay's signature map for a view of [cols] × [rows] maps (see {@code Shaders.overlayChain}): transparent,
      * marked as a tile of a view whose client places it ({@link #markTiled}) but at column and row

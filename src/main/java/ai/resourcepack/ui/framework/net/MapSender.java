@@ -399,9 +399,9 @@ public final class MapSender implements AutoCloseable {
             frame.settled = null;
             MapPool pool = a.wall.pool();
             int[] to = null;
-            if (v.pointing != null && pool == null) {
+            if (v.pointing != null && pool == null && a.encoding != Canvas.Encoding.HI_MOVING) {
                 to = repointed(maps, frame.tile, v.sent);
-            } else if (v.pointing != null) {
+            } else if (v.pointing != null && pool != null) {
                 if (counts.length < pool.end() - pool.base) counts = new int[pool.end() - pool.base];
                 to = pooled(a.wall, pool, maps, frame.tile, w -> maps(v, w), v.sent, pending(v), counts);
                 // A tile another wall is about to send: shown from there once it is out, rather than sent twice.

@@ -125,6 +125,14 @@ public final class Shaders {
         return CLIENT_POINTER_RED << 16 | Math.min(255, cols) << 8 | Math.min(255, rows);
     }
 
+    /** Four red values encode the clockwise cardinal axis; the other bytes carry the dimensions and speed. */
+    public static final int MOVING_POINTER_RED = 244;
+
+    public static int movingPointerRgb(int cols, int rows, int speed, float yaw) {
+        int axis = Math.floorMod(Math.round(yaw / 90), 4);
+        return (MOVING_POINTER_RED + axis) << 16 | ((cols - 1) << 4 | rows - 1) << 8 | speed;
+    }
+
     /**
      * The colour of the text a view puts in front of its camera to tell a player whose shaders are not this pack's that
      * the view cannot be drawn: Iris with a shader pack draws world text (and maps) with the pack's own programs, so the
@@ -877,6 +885,18 @@ public final class Shaders {
                         .replace("@SEEBODY@", d.presplit() ? "" : "    if (mcbSeated > 0.5 && mcbPointer == 0) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);\n")
                 + "\nvoid main() {\n    " + VERTEX_BASE + "();\n" + gui + "    mcb_gui_vertex();\n" + world + "    mcb_world_vertex();\n" + end + "}\n";
         epilogue = epilogue.replace("@PR@", String.valueOf(POINTER_RED)).replace("@PC@", String.valueOf(CLIENT_POINTER_RED))
+                .replace("@MOVING@", d == Dialect.V26_3 ? "true" : "false")
+                .replace("@MOVING_RED@", String.valueOf(MOVING_POINTER_RED))
+                .replace("@MOVING_ATLAS@", d == Dialect.V26_3 ? """
+                        // MapRenderer submits (0,1), (1,1), (1,0), (0,0).
+                        int vertex = gl_VertexIndex & 3;
+                        vec2 ownCorner = vec2(vertex == 1 || vertex == 2 ? 1.0 : 0.0, vertex < 2 ? 1.0 : 0.0);
+                        mcbBase = ivec2(k - ownCorner) * 128;
+                        if (mcb_in_texture(mcbBase, size) && mcb_screen_map() == 4) {
+                            mcbUv = ownCorner;
+                            return 4;
+                        }
+                        """ : "")
                 .replace("@NOTICE@", (NOTICE_RGB >> 16) + ", " + (NOTICE_RGB >> 8 & 255) + ", " + (NOTICE_RGB & 255) + ", " + NOTICE_ALPHA)
                 .replace("@SIGTILE@", SIGNATURE_TILE + ".0")
                 .replace("@SYMBOLS@", String.valueOf(Palette.SYMBOLS))
@@ -974,6 +994,7 @@ public final class Shaders {
                 ivec2 size = textureSize(Sampler0, 0);
                 vec2 at = UV0 * vec2(size) / 128.0, k = round(at);
                 if (any(greaterThan(abs(at - k), vec2(0.001)))) return 0;
+                @MOVING_ATLAS@
                 vec3 rel = Position - CameraOffset;
                 if (mcb_flag_axis() >= 0 && all(greaterThan(rel, vec3(-0.01))) && all(lessThan(rel, vec3(1.01)))) {
                     vec2 corner = vec2(rel.x > 0.5 ? 1.0 : 0.0, (rel.y < 0.5) == (rel.z > 0.5) ? 1.0 : 0.0);
@@ -1013,7 +1034,30 @@ public final class Shaders {
             @ENDGRAY@    int mcbKind = mcbMap;
                 int mcbPointer = 0;
                 int mcbPriority = 0;
-                if (mcbSeated > 0.5) {
+                ivec4 mcbTagged = ivec4(round(Color * 255.0));
+                int mcbAxis = mcbTagged.r - @MOVING_RED@;
+                bool mcbMovingCursor = @MOVING@ && mcbAxis >= 0 && mcbAxis < 4
+                    && mcbTagged.b > 0 && mcbTagged.a >= 128 && mcbTagged.a < 128 + @SECTORS@
+                    && dot(Position, Position) < 4.0;
+                if (mcbMovingCursor) {
+                    vec2 size = vec2((mcbTagged.g >> 4) + 1, (mcbTagged.g & 15) + 1) * 128.0;
+                    vec3 ahead = mcbAxis == 0 ? vec3(0,0,1) : mcbAxis == 1 ? vec3(-1,0,0)
+                        : mcbAxis == 2 ? vec3(0,0,-1) : vec3(1,0,0);
+                    vec3 right = vec3(-ahead.z, 0.0, ahead.x);
+                    float hint = float(mcbTagged.a - 128) * (360.0 / float(@SECTORS@));
+                    vec2 px = mcb_hot(size, ahead, float(mcbTagged.b), hint)
+                        + vec2(dot(Position, right), -Position.y) * 128.0;
+                    gl_Position = mcb_flat(vec2(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0));
+                    mcbPointer = 2;
+                } else if (@MOVING@ && mcbMap == 4) {
+                    // Frames are carried by the local player. Their geometry only keeps them in the
+                    // client render list; the map marker and UV place the picture on screen.
+                    vec2 grid = vec2(mcb_symbol(ivec2(2, 0)), mcb_symbol(ivec2(3, 0)));
+                    vec2 tile = vec2(mcb_symbol(ivec2(2, 1)), mcb_symbol(ivec2(3, 1)));
+                    vec2 at = (tile + mcbUv) / grid;
+                    gl_Position = mcb_flat(vec2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0));
+                    mcbKind = 6; // cutout panel: either face renders the same pixels over the live world
+                } else if (mcbSeated > 0.5) {
                     ivec3 mcbRgb = ivec3(round(Color.rgb * 255.0));
                     vec2 mcbGrid = vec2(0.0);
                     if (mcbRgb.r == @PR@ && mcbRgb.g > 0 && mcbRgb.b > 0) {
@@ -1075,7 +1119,7 @@ public final class Shaders {
                 // the camera's block (MapWall.Stack), so a camera not flagged (the frames there a moment before the
                 // eye is, or a moment after it is put back) drew them where they lie: pieces of the picture, huge,
                 // round the camera.
-                if (mcbMap >= 3 && mcbSeated < 0.5) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+                if (mcbMap >= 3 && mcbSeated < 0.5 && !(@MOVING@ && mcbMap == 4)) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
                 // A view's notice for players whose shaders replace these (Shaders.NOTICE_RGB, NOTICE_ALPHA): never drawn here.
                 if (ivec4(round(Color * 255.0)) == ivec4(@NOTICE@)) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
             @SEE@    // See-through text (text displays with see_through, name tags' faint pass) is drawn with no depth
@@ -1159,6 +1203,7 @@ public final class Shaders {
                     if (layer) return a == @M3@ && b == @M3@ ? 7 : 0;
                     if (a == @M2@ && b == @M3@) return 1;
                     if (a == @M3@ && b == @M3@) return 3;
+                    if (a == @M3@ && b == @M2@) return 4;
                     return 0;
                 }
 

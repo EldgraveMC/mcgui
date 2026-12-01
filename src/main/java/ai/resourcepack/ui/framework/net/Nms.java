@@ -80,6 +80,7 @@ public final class Nms {
     private final MethodHandle newPositionMoveRotation;
     private final MethodHandle newVec3;
     private final MethodHandle newPlayerRotation;  // new ClientboundPlayerRotationPacket(yRot, relativeY, xRot, relativeX)
+    private final MethodHandle passengerPacket, friendlyBuffer, writeVarInt, writeVarIntArray;
     private final Class<?> moveEntityPacket;       // ClientboundMoveEntityPacket and its Pos/PosRot/Rot
     private final Field moveEntityId;
     private final Class<?> positionSyncPacket, teleportPacket;
@@ -230,6 +231,21 @@ public final class Nms {
         moveEntityId = open(moveEntityPacket, "entityId");
         newPlayerRotation = Reflect.constructor(L, Reflect.cls(game + "ClientboundPlayerRotationPacket"),
                 MethodType.methodType(void.class, float.class, boolean.class, float.class, boolean.class));
+        MethodHandle packet = null, wrapper = null, integer = null, array = null;
+        try {
+            Class<?> buffer = Reflect.cls("net.minecraft.network.FriendlyByteBuf");
+            wrapper = Reflect.constructor(L, buffer, MethodType.methodType(void.class, io.netty.buffer.ByteBuf.class));
+            integer = L.unreflect(Reflect.method(buffer, "writeVarInt", int.class));
+            array = L.unreflect(Reflect.method(buffer, "writeVarIntArray", int[].class));
+            packet = Reflect.constructor(L, Reflect.cls(game + "ClientboundSetPassengersPacket"),
+                    MethodType.methodType(void.class, buffer));
+        } catch (ReflectiveOperationException ignored) {
+            // Optional moving overlay wire format. Fixed views do not need it.
+        }
+        passengerPacket = packet;
+        friendlyBuffer = wrapper;
+        writeVarInt = integer;
+        writeVarIntArray = array;
 
         bundlePacket = Reflect.cls(game + "ClientboundBundlePacket");
         newBundle = Reflect.constructor(L, bundlePacket, MethodType.methodType(void.class, Iterable.class));
@@ -561,6 +577,21 @@ public final class Nms {
     public Object bundle(List<?> packets) {
         return make(newBundle, packets);
     }
+
+    /** Attach rendering-only entities on the receiving client; the server's player never mounts anything. */
+    public Object passengers(int carrier, int[] ids) {
+        io.netty.buffer.ByteBuf bytes = io.netty.buffer.Unpooled.buffer();
+        try {
+            Object buffer = make(friendlyBuffer, bytes);
+            make(writeVarInt, buffer, carrier);
+            make(writeVarIntArray, buffer, ids);
+            return make(passengerPacket, buffer);
+        } finally {
+            bytes.release();
+        }
+    }
+
+    public boolean supportsMovingFrames() { return passengerPacket != null; }
 
     /** The packet that makes item frame [entityId] show map [mapId]. */
     public Object frameShows(int entityId, int mapId) {

@@ -18,6 +18,12 @@ public interface ViewContent {
      */
     default boolean keepPlayerTargetable() { return false; }
 
+    /**
+     * Keep vanilla motion and render an overlay over the live world (Minecraft 26.3).
+     * Requires a resource pack with moving overlay support and an overlay view.
+     */
+    default boolean preservePlayerPhysics() { return false; }
+
     /** The pointer moved to (x, y). */
     default void pointer(View view, int x, int y) {}
 

@@ -63,6 +63,7 @@ public final class Canvas {
      * canvas scrolls, and one Tile is at every place of a blank canvas.
      */
     private final AtomicReferenceArray<Own> hiTiled;
+    private final AtomicReferenceArray<Own> hiMoving;
     private volatile long version;
     /** Drawings' pixels less than half opaque are transparent (see {@link #transparency(boolean)}). */
     private volatile boolean transparent;
@@ -98,6 +99,7 @@ public final class Canvas {
         this.height = rows * 128;
         int count = cols * rows;
         hiTiled = new AtomicReferenceArray<>(count);
+        hiMoving = new AtomicReferenceArray<>(count);
         ycc = new byte[count][];
         mine = new AtomicReferenceArray<>(count);
         // Black, with no colours of its own until something is drawn (a 16x9 canvas's are 7 MB, and this runs on the
@@ -141,6 +143,7 @@ public final class Canvas {
         this.ycc = from.ycc.clone();
         this.mine = new AtomicReferenceArray<>(cols * rows);
         this.hiTiled = new AtomicReferenceArray<>(cols * rows);
+        this.hiMoving = new AtomicReferenceArray<>(cols * rows);
         this.tiles = from.tiles;
         this.version = from.version;
         this.transparent = from.transparent;
@@ -610,6 +613,14 @@ public final class Canvas {
             int tint = this.tint;
             return switch (encoding) {
                 case HI -> t.hi;
+                case HI_MOVING -> {
+                    Own own = hiMoving.get(index);
+                    if (own == null || own.base != t.hi) {
+                        own = new Own(t.hi, 0, palette.markMovingTile(t.hi, cols, rows, index % cols, index / cols));
+                        hiMoving.set(index, own);
+                    }
+                    yield own.tile;
+                }
                 case HI_TILED -> {
                     byte[] kept = t.tiled(palette, cols, rows, index, tint);
                     if (kept != null) yield kept;
@@ -830,6 +841,8 @@ public final class Canvas {
         HI,
         /** HI, marked as tile (col, row) of the viewer's own fullscreen view: their client draws it in its place in the window, in front of the world. */
         HI_TILED,
+        /** Client-carried tiles projected over the live world by the 26.3 pack. */
+        HI_MOVING,
         /** Plain map colours, for players without the pack. */
         PLAIN
     }
