@@ -231,18 +231,18 @@ public final class Nms {
         moveEntityId = open(moveEntityPacket, "entityId");
         newPlayerRotation = Reflect.constructor(L, Reflect.cls(game + "ClientboundPlayerRotationPacket"),
                 MethodType.methodType(void.class, float.class, boolean.class, float.class, boolean.class));
-        MethodHandle packet = null, wrapper = null, integer = null, array = null;
+        MethodHandle passengers = null, wrapper = null, integer = null, array = null;
         try {
             Class<?> buffer = Reflect.cls("net.minecraft.network.FriendlyByteBuf");
             wrapper = Reflect.constructor(L, buffer, MethodType.methodType(void.class, io.netty.buffer.ByteBuf.class));
             integer = L.unreflect(Reflect.method(buffer, "writeVarInt", int.class));
             array = L.unreflect(Reflect.method(buffer, "writeVarIntArray", int[].class));
-            packet = Reflect.constructor(L, Reflect.cls(game + "ClientboundSetPassengersPacket"),
+            passengers = Reflect.constructor(L, Reflect.cls(game + "ClientboundSetPassengersPacket"),
                     MethodType.methodType(void.class, buffer));
         } catch (ReflectiveOperationException ignored) {
             // Optional moving overlay wire format. Fixed views do not need it.
         }
-        passengerPacket = packet;
+        passengerPacket = passengers;
         friendlyBuffer = wrapper;
         writeVarInt = integer;
         writeVarIntArray = array;
