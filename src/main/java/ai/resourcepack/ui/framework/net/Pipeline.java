@@ -46,6 +46,7 @@ public final class Pipeline {
     /** Pings sent and not yet answered, with whose they are, so a player who leaves first takes theirs along. */
     private final Map<Integer, Pending> waiting = new ConcurrentHashMap<>();
     private final AtomicInteger pingIds = new AtomicInteger(0x5345_0000);
+    private final Map<UUID, Integer> movingPresentation = new ConcurrentHashMap<>();
     private final Set<UUID> concealed = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Mouse> mice = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> pinned = new ConcurrentHashMap<>();
@@ -293,6 +294,17 @@ public final class Pipeline {
         player.updateInventory();
     }
 
+    public List<Object> beginMovingPresentation(Player player) {
+        List<Object> packets = nms.movingPresentation(player, true);
+        movingPresentation.put(player.getUniqueId(), player.getEntityId());
+        return packets;
+    }
+
+    public void endMovingPresentation(Player player) {
+        if (movingPresentation.remove(player.getUniqueId()) == null || !player.isOnline()) return;
+        nms.writeNow(player, List.of(nms.bundle(nms.movingPresentation(player, false))), ok -> {});
+    }
+
     /**
      * Hand every right click [player] makes with the main hand on an entity to [used], with the entity's id, on the
      * netty thread. The frames of a wall exist only on clients, so the server knows no such entity and does nothing
@@ -378,6 +390,7 @@ public final class Pipeline {
 
     public void forget(UUID player) {
         concealed.remove(player);
+        movingPresentation.remove(player);
         held.remove(player);
         particlesHidden.remove(player);
         huds.remove(player);
@@ -447,6 +460,7 @@ public final class Pipeline {
         mice.clear();
         pinned.clear();
         concealed.clear();
+        movingPresentation.clear();
         particlesHidden.clear();
         huds.clear();
         held.clear();
@@ -601,7 +615,10 @@ public final class Pipeline {
                     msg = nms.heldAttributes(msg, h.walking);
                 }
             }
-            ctx.write(concealed.contains(id) ? blank(msg) : msg, promise);
+            Integer movingEntity = movingPresentation.get(id);
+            if (movingEntity != null) msg = nms.movingPresentationPacket(msg, movingEntity, this::blank);
+            else if (concealed.contains(id)) msg = blank(msg);
+            ctx.write(msg, promise);
         }
 
         private Object blank(Object msg) {

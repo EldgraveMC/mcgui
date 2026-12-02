@@ -13,7 +13,7 @@ MC GUI の全画面ビュー、被弾対応 API、Oraxen の R2 設定、既存�
 
 ## 導入
 
-1. 検証環境で従来の MCGUI JAR、Oraxen の配信 ZIP と設定を退避します。Paper を停止し、MCGUI JAR を `MCGUI-0.8.8+eldgrave.5.jar` に入れ替えます。MCGUI の JavaScript ページも使う場合は、同じバージョンのスクリプト用 JAR を `plugins/MCGUI/libs/` に置きます。
+1. 検証環境で従来の MCGUI JAR、Oraxen の配信 ZIP と設定を退避します。Paper を停止し、MCGUI JAR を `MCGUI-0.8.8+eldgrave.6.jar` に入れ替えます。MCGUI の JavaScript ページも使う場合は、同じバージョンのスクリプト用 JAR を `plugins/MCGUI/libs/` に置きます。
 2. BetterHud の生成出力（通常 `plugins/BetterHud/build.zip` または `plugins/BetterHud/build/`）を確認します。Oraxen 側で BetterHud のフォント・画像を取り込む既存設定はそのまま使います。BetterHud が独自配信している場合は Oraxen の ZIP に BetterHud のフォント・画像が含まれる構成を確認してください。
 3. 検証環境で古い `MCGUI.zip` を Oraxen の取込フォルダーから退避し、以前に追加した `MCGUI/pack` を BetterHud の `merge-other-folders` から外します。他のフォルダー項目は残します。その後、BetterHud のパックを再生成します。
 4. `plugins/MCGUI/config.yml` の既存の `resource-pack` セクションに次を設定します。パスは `plugins/` からの相対パスで、手順2の出力に合わせます。MCGUI の直接配信用 URL 欄だけを空にし、Oraxen の R2 URL・認証・配信設定はそのままにします。

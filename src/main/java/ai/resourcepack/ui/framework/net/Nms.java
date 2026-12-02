@@ -150,6 +150,10 @@ public final class Nms {
     private final MethodHandle newAddEntity;       // new ClientboundAddEntityPacket(id, uuid, x, y, z, xRot, yRot, type, data, movement, yHeadRot)
     private final Object glowFrameType;            // EntityType glow_item_frame
     private final Object noMovement;               // Vec3.ZERO
+    private final Class<?> experiencePacket;
+    private final MethodHandle newExperiencePacket, experienceProgress, experienceTotal;
+    private final MethodHandle getEntityData, getData, dataValueContents;
+    private final int sharedFlagsId;
     private final Object sharedFlags;              // Entity.DATA_SHARED_FLAGS_ID
     private final Object silent;                   // Entity.DATA_SILENT
     private final Object textOpacity;              // Display.TextDisplay.DATA_TEXT_OPACITY_ID
@@ -279,6 +283,14 @@ public final class Nms {
                 double.class, double.class, double.class, float.class, float.class, entityType, int.class, vec3, double.class));
         noMovement = Reflect.field(vec3, "ZERO").get(null);
         sharedFlags = open(nmsEntity, "DATA_SHARED_FLAGS_ID").get(null);
+        sharedFlagsId = (int) Reflect.method(accessor, "id").invoke(sharedFlags);
+        getEntityData = L.unreflect(Reflect.method(nmsEntity, "getEntityData"));
+        getData = L.unreflect(Reflect.method(Reflect.cls("net.minecraft.network.syncher.SynchedEntityData"), "get", accessor));
+        dataValueContents = L.unreflect(Reflect.method(value, "value"));
+        experiencePacket = Reflect.cls(game + "ClientboundSetExperiencePacket");
+        newExperiencePacket = Reflect.constructor(L, experiencePacket, MethodType.methodType(void.class, float.class, int.class, int.class));
+        experienceProgress = L.unreflect(Reflect.method(experiencePacket, "getExperienceProgress"));
+        experienceTotal = L.unreflect(Reflect.method(experiencePacket, "getTotalExperience"));
         silent = open(nmsEntity, "DATA_SILENT").get(null);
         textOpacity = open(Reflect.cls("net.minecraft.world.entity.Display$TextDisplay"), "DATA_TEXT_OPACITY_ID").get(null);
         newRemoveEntities = Reflect.constructor(L, Reflect.cls(game + "ClientboundRemoveEntitiesPacket"), MethodType.methodType(void.class, int[].class)).asFixedArity();
@@ -629,6 +641,46 @@ public final class Nms {
                 make(dataValue, silent, true),
                 make(dataValue, frameItem, mapItem(mapId))));
         return List.of(add, data);
+    }
+
+    public List<Object> movingPresentation(Player player, boolean hidden) {
+        Object data = make(getEntityData, handle(player));
+        byte flags = (byte) make(getData, data, sharedFlags);
+        return List.of(
+                make(newDataPacket, player.getEntityId(), List.of(handFlags(flags, hidden))),
+                make(newExperiencePacket, player.getExp(), player.getTotalExperience(), hidden ? 0 : player.getLevel()));
+    }
+
+    private Object handFlags(byte flags, boolean hidden) {
+        return make(dataValue, sharedFlags, hidden ? (byte) (flags | (1 << 5)) : flags);
+    }
+
+    /** Keep the local rendering overrides when vanilla resends metadata or the player earns XP. */
+    Object movingPresentationPacket(Object packet, int entityId, java.util.function.UnaryOperator<Object> blank) {
+        if (bundlePacket.isInstance(packet)) {
+            List<Object> out = new ArrayList<>();
+            boolean changed = false;
+            for (Object original : (Iterable<?>) make(subPackets, packet)) {
+                Object updated = movingPresentationPacket(original, entityId, blank);
+                out.add(updated);
+                changed |= updated != original;
+            }
+            return changed ? bundle(out) : packet;
+        }
+        if (experiencePacket.isInstance(packet)) {
+            return make(newExperiencePacket, make(experienceProgress, packet), make(experienceTotal, packet), 0);
+        }
+        if (dataPacket.isInstance(packet) && (int) make(dataPacketId, packet) == entityId) {
+            List<?> values = (List<?>) make(dataPacketItems, packet);
+            for (int i = 0; i < values.size(); i++) {
+                Object value = values.get(i);
+                if ((int) make(dataValueId, value) != sharedFlagsId) continue;
+                List<Object> out = new ArrayList<>(values);
+                out.set(i, handFlags((byte) make(dataValueContents, value), true));
+                return make(newDataPacket, entityId, out);
+            }
+        }
+        return blank.apply(packet);
     }
 
     /** Direction.get3DDataValue for a block face: down, up, north, south, west, east. */

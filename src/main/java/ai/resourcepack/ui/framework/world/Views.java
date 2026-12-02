@@ -1268,7 +1268,9 @@ public final class Views implements Listener {
         player.showEntity(plugin, view.target);
         movePointer(view);
         player.showEntity(plugin, view.pointer);
-        view.wall.showMoving(player, view.pointerId, List.of(nms.rotate(view.refYaw, false, 0f, false)));
+        List<Object> first = new ArrayList<>(pipeline.beginMovingPresentation(player));
+        first.add(nms.rotate(view.refYaw, false, 0f, false));
+        view.wall.showMoving(player, view.pointerId, first);
         pipeline.afterClientCaughtUp(player, () -> view.aligning = false);
         shownTo(player, view);
         return true;
@@ -1829,6 +1831,7 @@ public final class Views implements Listener {
 
     private void restoreClient(Player player) {
         pipeline.conceal(player, false);
+        pipeline.endMovingPresentation(player);
         pipeline.showHud(player);
         pipeline.hideParticles(player, false);
         release(player);
