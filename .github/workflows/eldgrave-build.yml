@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  MCGUI_VERSION: 0.8.8+eldgrave.5
+  MCGUI_VERSION: 0.8.8+eldgrave.6
 
 jobs:
   build:
@@ -23,8 +23,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Build the plugin and run its tests
-        run: sh gradlew --no-daemon --console=plain build -PbuildVersion="$MCGUI_VERSION"
+      - name: Assemble the plugin and scripts JARs
+        run: sh gradlew --no-daemon --console=plain assemble shadowJar scriptsJar -PbuildVersion="$MCGUI_VERSION"
       - name: Prepare distribution
         run: |
           mkdir -p dist
