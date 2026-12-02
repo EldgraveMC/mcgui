@@ -229,10 +229,8 @@ public final class Views implements Listener {
         final ViewOptions options;
         final boolean targetable;
         final boolean physics;
-        boolean movingMapsAcknowledged, confirmingMovingMaps;
         Canvas movingOpeningPicture;
         int movingDeadline;
-        Runnable cancelMovingConfirmation = () -> {};
         float returnYaw, returnPitch;
         /** The player's client places the pointer (and the picture) itself, from where their own eye looks. */
         final boolean clientPointer;
@@ -1020,25 +1018,14 @@ public final class Views implements Listener {
         boolean delivered = sender.delivered(v.player, v.wall);
         OpenTrace.Open trace = OpenTrace.of(v.player);
         if (v.physics) {
-            if (now >= v.movingDeadline && (!v.movingMapsAcknowledged || !delivered)) {
+            if (now >= v.movingDeadline && !delivered) {
                 close(p, CloseReason.INTERRUPTED);
-                Platform.send(p, Component.text("The inventory picture did not reach the client. Try again.", NamedTextColor.RED));
+                Platform.send(p, Component.text("The inventory picture could not be sent. Try again.", NamedTextColor.RED));
                 return false;
             }
             if (!delivered) return false;
-            if (!v.movingMapsAcknowledged) {
-                if (!v.confirmingMovingMaps) {
-                    v.confirmingMovingMaps = true;
-                    if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.DELIVERED);
-                    v.cancelMovingConfirmation = pipeline.checkClientCaughtUp(p, () -> serverThread(v).execute(() -> {
-                        if (views.get(v.player) != v || v.closed) return;
-                        v.movingMapsAcknowledged = true;
-                        if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.MAPS_ACK);
-                        look(v);
-                    }));
-                }
-                return false;
-            }
+            // Writes are complete on this same ordered connection. Map handlers run before the later
+            // frame bundle on the client. A proxy may consume pongs, so a pong cannot gate the reveal.
         } else if (now < v.deadline && !delivered) return false;
         if (trace != null && trace.of(v)) trace.mark(OpenTrace.Open.DELIVERED);
         if (v.physics) {
@@ -1753,7 +1740,6 @@ public final class Views implements Listener {
             }
             ViewImpl gone = views.remove(player.getUniqueId());
             gone.closed = true;
-            gone.cancelMovingConfirmation.run();
             waiting.remove(gone);
             pipeline.unwatch(player.getUniqueId());
             try {
@@ -1766,7 +1752,6 @@ public final class Views implements Listener {
         ViewImpl v = views.remove(player.getUniqueId());
         if (v == null) return;
         v.closed = true;
-        v.cancelMovingConfirmation.run();
         waiting.remove(v);
         OpenTrace.Open trace = OpenTrace.of(player.getUniqueId());
         if (trace != null && trace.of(v) && !v.revealed) trace.finish("closed (" + reason + ") before it was shown");

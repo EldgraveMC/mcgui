@@ -99,8 +99,8 @@ public final class OpenTrace {
     /** One open being timed. Its phases are set from the server thread, render threads and the connection's thread. */
     public static final class Open {
         public static final int LOADED = 0, QUEUED = 1, STARTED = 2, DRAWN = 3, KEPT = 4, FIRST_WRITE = 5, LAST_WRITE = 6, DELIVERED = 7,
-                TAKE_SENT = 8, TAKE_PONG = 9, SHOWN = 10, CONFIRMED = 11, MAPS_ACK = 12;
-        private static final int PHASES = 13;
+                TAKE_SENT = 8, TAKE_PONG = 9, SHOWN = 10, CONFIRMED = 11;
+        private static final int PHASES = 12;
 
         private final UUID player;
         private final String name, what, client, compression;
@@ -216,7 +216,6 @@ public final class OpenTrace {
                 b.append(')');
             }
             b.append(", all written ").append(ms(DELIVERED));
-            if (has(MAPS_ACK)) b.append(", map data acknowledged ").append(ms(MAPS_ACK));
             if (has(TAKE_SENT)) b.append(", take sent ").append(ms(TAKE_SENT)).append(", its pong ").append(ms(TAKE_PONG));
             b.append(kind.startsWith("overlay") ? ", panel and frames sent " : ", frames and camera sent ").append(ms(SHOWN));
             b.append(", client confirmed ").append(ms(CONFIRMED));

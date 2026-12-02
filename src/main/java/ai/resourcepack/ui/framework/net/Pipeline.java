@@ -235,13 +235,8 @@ public final class Pipeline {
      * answers a ping only after every packet before it. Never run if the player leaves.
      */
     public void afterClientCaughtUp(Player player, Runnable then) {
-        checkClientCaughtUp(player, then);
-    }
-
-    /** A cancellable barrier for a pending view. */
-    public Runnable checkClientCaughtUp(Player player, Runnable then) {
         Channel channel = nms.channel(player);
-        if (channel == null) return () -> {};
+        if (channel == null) return;
         int id = pingIds.incrementAndGet();
         waiting.put(id, new Pending(player.getUniqueId(), then, System.nanoTime()));
         channel.eventLoop().execute(() -> {
@@ -251,7 +246,6 @@ public final class Pipeline {
         });
         // Written now rather than with the next tick: the patches it follows went out the same way.
         if (!nms.writeNow(player, List.of(nms.ping(id)), ok -> { if (!ok) waiting.remove(id); })) waiting.remove(id);
-        return () -> waiting.remove(id);
     }
 
     /** Catches the answers to the engine's pings; the server ignores pongs, so they pass on as well. */

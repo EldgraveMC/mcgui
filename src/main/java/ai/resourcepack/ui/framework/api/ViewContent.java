@@ -24,7 +24,7 @@ public interface ViewContent {
      */
     default boolean preservePlayerPhysics() { return false; }
 
-    /** A moving overlay's map data has reached its client. Return false to cancel before switching. */
+    /** A moving overlay's first map data has been written to the connection. Return false to cancel before switching. */
     default boolean beforeMovingViewShown(View view) { return true; }
 
     /** The pointer moved to (x, y). */
